@@ -27,11 +27,15 @@ flowchart LR
 
 ## ✨ Features
 
-- **Real-time Sentiment Prediction:** Instant classification of user-entered movie reviews as Positive or Negative.
+- **Real-time Sentiment Prediction:** Instant classification of user-entered movie reviews as Positive, Negative, or Neutral / Uncertain.
 - **Confidence Breakdown & Visual Bars:** Displays prediction confidence percentage, raw positivity score, strength label (*Strong*, *Moderate*, *Borderline*), and dual probability bars.
+- **Unknown Word / Movie-Title Guard:** Detects inputs with zero recognized vocabulary words (e.g., entering just a movie title like `"Interstellar"`) and prompts for an actual review instead of forcing a misleading Negative prediction.
+- **Neutral / Uncertain Zone:** Adjustable margin around the decision threshold (default `±0.10`, i.e., `0.40 – 0.60`) for mixed or borderline reviews.
+- **Model Insight (Token Coverage):** Collapsible breakdown showing how many words were recognized from the 10,000-word vocabulary, truncation warnings past 200 tokens, and out-of-vocabulary words (`[UNK]`).
 - **Adjustable Decision Threshold:** Sidebar slider (default `0.50`) to experiment with the classification cutoff.
 - **One-Click Sample Reviews:** Built-in Positive, Negative, and Mixed sample buttons to test the app quickly.
-- **Session History & Summary Stats:** Tracks recent predictions (with timestamp, snippet, sentiment, confidence, and score) plus live Positive/Negative counts in the sidebar.
+- **Session History & Summary Stats:** Tracks recent predictions (with timestamp, snippet, sentiment, confidence, and score) plus live Positive / Neutral / Negative counts in the sidebar.
+- **Keras 3.16+ Compatibility:** Automatically handles `TextVectorization` reload issues on newer TensorFlow/Keras versions caused by Unicode line-break characters (e.g., `U+0085`) inside `vocabulary.txt`, preserving the exact 10,000-token index mapping.
 - **Live Text Metadata:** Shows word and character counts while typing, with helpful hints for very short inputs.
 - **Cached Resource Loading:** Uses `@st.cache_resource` so the Keras model and vectorizer load once per session.
 

@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import html
+import io
+import json
 import pickle
+import string
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -83,6 +87,14 @@ st.markdown(
             background: rgba(239, 68, 68, 0.12);
             border: 1px solid rgba(239, 68, 68, 0.45);
         }
+        .result-neutral {
+            background: rgba(245, 158, 11, 0.12);
+            border: 1px solid rgba(245, 158, 11, 0.45);
+        }
+        .result-unknown {
+            background: rgba(99, 102, 241, 0.10);
+            border: 1px solid rgba(99, 102, 241, 0.40);
+        }
         .result-title {
             font-size: 1.45rem;
             font-weight: 700;
@@ -145,11 +157,53 @@ def load_model(model_path: str) -> tf.keras.Model:
     return tf.keras.models.load_model(model_path)
 
 
+def _load_vectorizer_from_embedded_archive(raw_bytes: bytes) -> Any:
+    """Rebuild TextVectorization from the Keras archive embedded inside the pickle.
+
+    Works around a Keras 3.16+ reload issue where ``splitlines()`` splits Unicode
+    line-break characters (e.g. ``U+0085``) inside ``assets/vocabulary.txt`` into
+    duplicate empty tokens. Splitting strictly on ``\\n`` preserves the exact
+    10,000-token index mapping used during training.
+    """
+    zip_start = raw_bytes.find(b"PK\x03\x04")
+    eocd_start = raw_bytes.rfind(b"PK\x05\x06")
+    if zip_start == -1 or eocd_start == -1:
+        raise ValueError("Embedded Keras archive not found inside vectorizer pickle.")
+
+    comment_len = int.from_bytes(raw_bytes[eocd_start + 20 : eocd_start + 22], "little")
+    archive_bytes = raw_bytes[zip_start : eocd_start + 22 + comment_len]
+
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+        config = json.loads(archive.read("config.json").decode("utf-8"))["config"]
+        vocabulary = archive.read("assets/vocabulary.txt").decode("utf-8").split("\n")
+
+    if vocabulary and vocabulary[-1] == "":
+        vocabulary = vocabulary[:-1]
+
+    vectorizer = tf.keras.layers.TextVectorization(
+        max_tokens=config.get("max_tokens"),
+        standardize=config.get("standardize"),
+        split=config.get("split"),
+        ngrams=config.get("ngrams"),
+        output_mode=config.get("output_mode"),
+        output_sequence_length=config.get("output_sequence_length"),
+        pad_to_max_tokens=config.get("pad_to_max_tokens", False),
+        encoding=config.get("encoding", "utf-8"),
+    )
+    vectorizer.set_vocabulary(vocabulary)
+    return vectorizer
+
+
 @st.cache_resource(show_spinner="Loading text vectorizer...")
 def load_vectorizer(vectorizer_path: str) -> Any:
     """Load and cache the pickled TensorFlow TextVectorization layer."""
-    with open(vectorizer_path, "rb") as file:
-        return pickle.load(file)
+    raw_bytes = Path(vectorizer_path).read_bytes()
+    try:
+        return pickle.loads(raw_bytes)
+    except ValueError as exc:
+        if "repeated term" not in str(exc):
+            raise
+        return _load_vectorizer_from_embedded_archive(raw_bytes)
 
 
 # --- Prediction Helpers ---
@@ -162,38 +216,160 @@ def get_sentiment_strength(confidence: float) -> str:
     return "Borderline"
 
 
+PUNCT_STRIP_TABLE = str.maketrans("", "", string.punctuation)
+
+
+def analyze_tokens(review: str, vectorizer: Any) -> dict[str, Any]:
+    """Compute token coverage and out-of-vocabulary words for model insight."""
+    cleaned_text = review.lower().translate(PUNCT_STRIP_TABLE)
+    decoded_tokens = cleaned_text.split()
+
+    review_vector = vectorizer(tf.constant([review]))
+    token_ids = review_vector[0].numpy().tolist()
+    non_pad_ids = [tid for tid in token_ids if tid != 0]
+
+    known_count = sum(1 for tid in non_pad_ids if tid != 1)
+    unk_count = sum(1 for tid in non_pad_ids if tid == 1)
+    seq_total = len(non_pad_ids)
+
+    # Identify which words mapped to [UNK] (within the 200-token window)
+    oov_words: list[str] = []
+    seen_oov: set[str] = set()
+    for word, tid in zip(decoded_tokens[: len(non_pad_ids)], non_pad_ids):
+        if tid == 1 and word not in seen_oov:
+            seen_oov.add(word)
+            oov_words.append(word)
+
+    coverage = (known_count / seq_total * 100.0) if seq_total > 0 else 0.0
+    return {
+        "review_vector": review_vector,
+        "total_words_in_text": len(decoded_tokens),
+        "seq_total": seq_total,
+        "known_count": known_count,
+        "unk_count": unk_count,
+        "coverage": coverage,
+        "oov_words": oov_words,
+        "truncated": len(decoded_tokens) > len(token_ids),
+    }
+
+
 def predict_sentiment(
     review: str,
     model: tf.keras.Model,
     vectorizer: Any,
     threshold: float,
+    neutral_margin: float = 0.10,
 ) -> dict[str, Any]:
-    """Run vectorization and BiLSTM inference on a single movie review."""
-    review_vector = vectorizer(tf.constant([review]))
-    prediction = model.predict(review_vector, verbose=0)
+    """Run vectorization, coverage analysis, and BiLSTM inference on a review."""
+    token_info = analyze_tokens(review, vectorizer)
+
+    if token_info["known_count"] == 0:
+        return {
+            "label": "Unclear",
+            "status": "unknown",
+            "pos_score": None,
+            "neg_score": None,
+            "confidence": None,
+            "strength": "Insufficient context",
+            "token_info": token_info,
+        }
+
+    prediction = model.predict(token_info["review_vector"], verbose=0)
     pos_score = float(prediction[0][0])
     neg_score = 1.0 - pos_score
 
-    is_positive = pos_score >= threshold
-    label = "Positive" if is_positive else "Negative"
-    confidence = pos_score if is_positive else neg_score
+    low_cut = max(0.0, threshold - neutral_margin)
+    high_cut = min(1.0, threshold + neutral_margin)
+
+    if neutral_margin > 0 and low_cut <= pos_score <= high_cut:
+        label = "Neutral / Mixed"
+        status = "neutral"
+        confidence = max(pos_score, neg_score)
+        strength = "Borderline"
+    elif pos_score >= threshold:
+        label = "Positive"
+        status = "positive"
+        confidence = pos_score
+        strength = get_sentiment_strength(confidence)
+    else:
+        label = "Negative"
+        status = "negative"
+        confidence = neg_score
+        strength = get_sentiment_strength(confidence)
 
     return {
         "label": label,
-        "is_positive": is_positive,
+        "status": status,
         "pos_score": pos_score,
         "neg_score": neg_score,
         "confidence": confidence,
-        "strength": get_sentiment_strength(confidence),
+        "strength": strength,
+        "low_cut": low_cut,
+        "high_cut": high_cut,
+        "token_info": token_info,
     }
+
+
+def render_token_insight(token_info: dict[str, Any]) -> None:
+    """Display vocabulary coverage and unrecognized words inside an expander."""
+    known = token_info["known_count"]
+    total = token_info["seq_total"]
+    coverage = token_info["coverage"]
+    oov_words = token_info["oov_words"]
+
+    with st.expander(f"🔎 Model Insight — Known words: {known}/{total} ({coverage:.0f}%)", expanded=False):
+        st.caption(
+            "The model maps each word to its 10,000-word IMDb vocabulary (max 200 tokens per review). "
+            "Unknown words are treated as `[UNK]`."
+        )
+        if token_info["truncated"]:
+            st.info(
+                f"Review had {token_info['total_words_in_text']} words; only the first 200 tokens were analyzed."
+            )
+        if oov_words:
+            preview = ", ".join(f"`{w}`" for w in oov_words[:20])
+            extra = f" *(+{len(oov_words) - 20} more)*" if len(oov_words) > 20 else ""
+            st.markdown(f"**Not in vocabulary (`[UNK]`):** {preview}{extra}")
+        else:
+            st.markdown("**All words in the analyzed review were recognized by the model.**")
 
 
 def render_result_card(result: dict[str, Any], threshold: float) -> None:
     """Render a styled prediction card with probability breakdown bars."""
-    is_pos = result["is_positive"]
-    card_class = "result-positive" if is_pos else "result-negative"
-    emoji = "✅" if is_pos else "❌"
-    title = html.escape(f"{emoji} {result['label']} Review")
+    status = result["status"]
+
+    if status == "unknown":
+        st.markdown(
+            """
+            <div class="result-card result-unknown">
+                <div class="result-title">ℹ️ Not Enough Review Text</div>
+                <p class="result-subtitle">
+                    None of the words entered were found in the model's 10,000-word vocabulary.
+                    This usually happens when entering only a <strong>movie title</strong> (like
+                    <em>"Interstellar"</em>) or uncommon words. Please enter a review describing
+                    what you liked or disliked about the movie.
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        render_token_insight(result["token_info"])
+        return
+
+    if status == "positive":
+        card_class = "result-positive"
+        emoji = "✅"
+        heading = f"{emoji} Positive Review"
+    elif status == "negative":
+        card_class = "result-negative"
+        emoji = "❌"
+        heading = f"{emoji} Negative Review"
+    else:
+        card_class = "result-neutral"
+        emoji = "🤔"
+        heading = f"{emoji} Neutral / Uncertain Review"
+
+    title = html.escape(heading)
     strength = html.escape(result["strength"])
     pos_pct = result["pos_score"] * 100
     neg_pct = result["neg_score"] * 100
@@ -227,10 +403,18 @@ def render_result_card(result: dict[str, Any], threshold: float) -> None:
         unsafe_allow_html=True,
     )
 
+    if status == "neutral":
+        st.caption(
+            f"Raw score `{result['pos_score']:.4f}` falls inside the neutral zone "
+            f"(`{result['low_cut']:.2f}` – `{result['high_cut']:.2f}`), so the review appears mixed or borderline."
+        )
+
     col1, col2, col3 = st.columns(3)
     col1.metric("Predicted Class", result["label"])
     col2.metric("Confidence", f"{conf_pct:.1f}%")
     col3.metric("Raw Positivity Score", f"{result['pos_score']:.4f}")
+
+    render_token_insight(result["token_info"])
 
 
 # --- Session State Callbacks ---
@@ -252,7 +436,7 @@ def init_session_state() -> None:
 
 
 # --- Sidebar ---
-def render_sidebar() -> float:
+def render_sidebar() -> tuple[float, float]:
     with st.sidebar:
         st.header("⚙️ Settings")
         threshold = st.slider(
@@ -266,17 +450,29 @@ def render_sidebar() -> float:
                 "this threshold are classified as Positive."
             ),
         )
+        neutral_margin = st.slider(
+            "Neutral / Uncertain Zone (±)",
+            min_value=0.00,
+            max_value=0.25,
+            value=0.10,
+            step=0.05,
+            help=(
+                "Scores within this margin around the threshold are labeled "
+                "Neutral / Mixed instead of forcing Positive or Negative. Set to 0 to disable."
+            ),
+        )
 
         st.divider()
         st.subheader("📊 Session Summary")
         history: list[dict[str, Any]] = st.session_state["history"]
         total = len(history)
         pos_count = sum(1 for item in history if item["Sentiment"] == "Positive")
-        neg_count = total - pos_count
+        neg_count = sum(1 for item in history if item["Sentiment"] == "Negative")
+        neu_count = total - pos_count - neg_count
 
         c1, c2, c3 = st.columns(3)
-        c1.metric("Total", total)
-        c2.metric("Pos", pos_count)
+        c1.metric("Pos", pos_count)
+        c2.metric("Neu", neu_count)
         c3.metric("Neg", neg_count)
 
         st.divider()
@@ -301,13 +497,13 @@ def render_sidebar() -> float:
             f"[View Source Code on GitHub]({GITHUB_REPO_URL})"
         )
 
-    return threshold
+    return threshold, neutral_margin
 
 
 # --- Main App ---
 def main() -> None:
     init_session_state()
-    threshold = render_sidebar()
+    threshold, neutral_margin = render_sidebar()
 
     st.markdown(
         """
@@ -389,23 +585,26 @@ def main() -> None:
                 )
             try:
                 with st.spinner("Analyzing review sentiment..."):
-                    result = predict_sentiment(cleaned_review, model, vectorizer, threshold)
+                    result = predict_sentiment(
+                        cleaned_review, model, vectorizer, threshold, neutral_margin
+                    )
 
                 render_result_card(result, threshold)
 
-                snippet = (
-                    cleaned_review[:90] + "..."
-                    if len(cleaned_review) > 90
-                    else cleaned_review
-                )
-                entry = {
-                    "Time": datetime.now().strftime("%H:%M:%S"),
-                    "Review": snippet,
-                    "Sentiment": result["label"],
-                    "Confidence": f"{result['confidence'] * 100:.1f}%",
-                    "Score": f"{result['pos_score']:.4f}",
-                }
-                st.session_state["history"] = [entry, *st.session_state["history"]][:MAX_HISTORY_ITEMS]
+                if result["status"] != "unknown":
+                    snippet = (
+                        cleaned_review[:90] + "..."
+                        if len(cleaned_review) > 90
+                        else cleaned_review
+                    )
+                    entry = {
+                        "Time": datetime.now().strftime("%H:%M:%S"),
+                        "Review": snippet,
+                        "Sentiment": result["label"],
+                        "Confidence": f"{result['confidence'] * 100:.1f}%",
+                        "Score": f"{result['pos_score']:.4f}",
+                    }
+                    st.session_state["history"] = [entry, *st.session_state["history"]][:MAX_HISTORY_ITEMS]
             except Exception as exc:
                 st.error("Something went wrong while predicting sentiment.")
                 st.exception(exc)
