@@ -1,97 +1,153 @@
-# IMDb Movie Review Sentiment Analysis 🎬
+# Movie Review Sentiment Analysis 🎬
 
-## 📌 Project Overview
-This project is a Machine Learning and Natural Language Processing (NLP) application that analyzes IMDb movie reviews and classifies them into two sentiment categories: **Positive** and **Negative**.
+![Python](https://img.shields.io/badge/Python-3.10%20--%203.12-3776AB?logo=python&logoColor=white)
+![TensorFlow](https://img.shields.io/badge/TensorFlow%20%2F%20Keras-BiLSTM-FF6F00?logo=tensorflow&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-Web%20App-FF4B4B?logo=streamlit&logoColor=white)
+![GitHub](https://img.shields.io/badge/GitHub-priyanshu4487-181717?logo=github&logoColor=white)
 
-It uses a **Bidirectional Long Short-Term Memory (BiLSTM)** neural network to understand the context of review text and predict its sentiment. An interactive web interface built with Streamlit allows users to enter their own movie reviews and get instant predictions.
+An interactive **Natural Language Processing (NLP)** and **Deep Learning** web application that classifies IMDb movie reviews as **Positive** or **Negative** using a trained **Bidirectional LSTM (BiLSTM)** neural network built with TensorFlow/Keras and deployed via Streamlit.
 
-## 🎯 Objectives
-- Analyze movie reviews using Natural Language Processing.
-- Classify reviews as positive or negative.
-- Apply deep learning techniques for sentiment classification.
-- Build an interactive web application for real-time predictions.
+**Repository:** [github.com/priyanshu4487/movie-review-sentiment-analysis](https://github.com/priyanshu4487/movie-review-sentiment-analysis)
+
+---
+
+## 📌 How It Works
+
+```mermaid
+flowchart LR
+    A["User Movie Review"] --> B["TextVectorization<br/>(imdb_vectorizer.pkl)"]
+    B --> C["Embedding Layer<br/>(10,000 × 64)"]
+    C --> D["Bidirectional LSTM<br/>(32 units each direction)"]
+    D --> E["Dropout (0.3) +<br/>Dense (16, ReLU)"]
+    E --> F["Sigmoid Output<br/>(0.0 – 1.0)"]
+    F --> G["Positive / Negative<br/>+ Confidence Score"]
+```
+
+---
+
+## ✨ Features
+
+- **Real-time Sentiment Prediction:** Instant classification of user-entered movie reviews as Positive or Negative.
+- **Confidence Breakdown & Visual Bars:** Displays prediction confidence percentage, raw positivity score, strength label (*Strong*, *Moderate*, *Borderline*), and dual probability bars.
+- **Adjustable Decision Threshold:** Sidebar slider (default `0.50`) to experiment with the classification cutoff.
+- **One-Click Sample Reviews:** Built-in Positive, Negative, and Mixed sample buttons to test the app quickly.
+- **Session History & Summary Stats:** Tracks recent predictions (with timestamp, snippet, sentiment, confidence, and score) plus live Positive/Negative counts in the sidebar.
+- **Live Text Metadata:** Shows word and character counts while typing, with helpful hints for very short inputs.
+- **Cached Resource Loading:** Uses `@st.cache_resource` so the Keras model and vectorizer load once per session.
+
+---
 
 ## 📂 Dataset
+
 - **Dataset:** IMDb Movie Reviews Dataset
 - **Total Reviews:** 50,000
-- **After removing duplicates:** 49,582 reviews
-- **Classes:** Positive and Negative
+- **After Removing Duplicates:** 49,582 reviews
+- **Classes:** Binary — `Positive` (`1`) and `Negative` (`0`)
 
-## 🛠️ Technologies Used
-- Python
-- Natural Language Processing (NLP)
-- TensorFlow / Keras
-- Bidirectional LSTM (BiLSTM)
-- TextVectorization
-- Streamlit
-- NumPy
-- Pickle
+---
 
-## 🧠 Model Used
-The project uses an **Embedding + Bidirectional LSTM** architecture.
+## 🧠 Model Architecture
 
-- **TextVectorization:** Converts text reviews into numerical sequences.
-- **Embedding Layer:** Converts words into dense vector representations.
-- **Bidirectional LSTM:** Processes text in both forward and backward directions to capture contextual information.
-- **Output Layer:** Predicts the sentiment as Positive or Negative.
+Inspected directly from `imdb_sentiment_model.keras` (saved with Keras `3.13.2`):
 
-## 📊 Model Performance
-The model achieved a reported test accuracy of **86.59%**.
+| Layer | Type | Configuration |
+| :--- | :--- | :--- |
+| 1 | `InputLayer` | Shape `(None, 200)`, dtype `int64` |
+| 2 | `Embedding` | `input_dim=10000`, `output_dim=64`, `mask_zero=True` |
+| 3 | `Bidirectional(LSTM)` | `units=32` (`merge_mode="concat"` → 64 features) |
+| 4 | `Dropout` | `rate=0.3` |
+| 5 | `Dense` | `units=16`, activation `relu` |
+| 6 | `Dense` | `units=1`, activation `sigmoid` |
 
-Evaluation metrics include:
-- Accuracy
-- Precision
-- Recall
-- F1-Score
-- Confusion Matrix
+- **Optimizer:** Adam (`learning_rate=0.001`)
+- **Loss Function:** Binary Crossentropy
+- **Metric:** Accuracy
+- **Reported Test Accuracy:** **86.59%**
 
-## 🚀 Features
-- Predicts sentiment from user-entered movie reviews.
-- Classifies reviews as Positive or Negative.
-- Provides an interactive Streamlit interface.
-- Uses a trained deep learning model for predictions.
+---
 
-## 💻 How to Run the Project
+## 🛠️ Tech Stack
+
+- **Language:** Python
+- **Deep Learning:** TensorFlow / Keras (BiLSTM, Embedding, `TextVectorization`)
+- **Frontend / Web App:** Streamlit
+- **Utilities:** NumPy, Pickle, Pathlib
+
+---
+
+## 💻 Getting Started
+
+### Prerequisites
+- Python **3.10 – 3.12** is recommended for smooth TensorFlow compatibility.
 
 ### 1. Clone the Repository
 ```bash
-git clone <your-repository-link>
-cd <repository-folder>
+git clone https://github.com/priyanshu4487/movie-review-sentiment-analysis.git
+cd movie-review-sentiment-analysis
 ```
 
-### 2. Install Dependencies
+### 2. Create & Activate a Virtual Environment (Recommended)
+```bash
+python -m venv .venv
+```
+
+- **Windows (PowerShell):**
+  ```powershell
+  .venv\Scripts\Activate.ps1
+  ```
+- **macOS / Linux:**
+  ```bash
+  source .venv/bin/activate
+  ```
+
+### 3. Install Dependencies
 ```bash
 pip install -r requirements.txt
 ```
 
-### 3. Run the Application
+### 4. Run the Application
 ```bash
 streamlit run app.py
 ```
 
-### 4. Open in Browser
-Open the local URL displayed in your terminal, usually:
+### 5. Open in Browser
+Visit the local URL printed in your terminal (usually):
 ```text
 http://localhost:8501
 ```
 
+---
+
 ## 📁 Project Structure
+
 ```text
-IMDb-Sentiment-Analysis/
-│
-├── app.py
-├── imdb_sentiment_model.keras
-├── imdb_vectorizer (1).pkl
-├── requirements.txt
-├── README.md
-└── .gitignore
+movie-review-sentiment-analysis/
+├── app.py                       # Streamlit web application & inference pipeline
+├── imdb_sentiment_model.keras   # Trained BiLSTM sentiment model
+├── imdb_vectorizer.pkl          # Saved TensorFlow TextVectorization layer
+├── requirements.txt             # Runtime Python dependencies
+├── README.md                    # Project documentation
+└── .gitignore                   # Git ignore rules
 ```
 
+---
+
 ## 🔮 Future Improvements
-- Improve model accuracy through hyperparameter tuning.
-- Extend sentiment classification to multiple sentiment categories.
-- Deploy the application online.
-- Improve the user interface and prediction visualization.
+
+- Add multi-class sentiment analysis (e.g., Positive, Neutral, Negative).
+- Highlight influential words contributing to each prediction (explainability).
+- Support batch CSV upload for analyzing multiple reviews at once.
+- Benchmark transformer-based models (e.g., DistilBERT) against the BiLSTM baseline.
+- Deploy live on Streamlit Community Cloud.
+
+---
 
 ## 👨‍💻 Author
-Developed as part of a Summer Training Programme on **Applied Deep Learning: From Theory to Real World** at the Central University of Haryana.
+
+**Priyanshu**  
+- GitHub: [@priyanshu4487](https://github.com/priyanshu4487)
+- Project Repository: [movie-review-sentiment-analysis](https://github.com/priyanshu4487/movie-review-sentiment-analysis)
+
+---
+
+⭐ If you find this project useful, consider giving it a star on GitHub!
