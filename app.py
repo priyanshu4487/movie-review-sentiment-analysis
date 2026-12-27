@@ -6,6 +6,7 @@ import html
 import io
 import json
 import pickle
+import re
 import string
 import zipfile
 from datetime import datetime
@@ -217,6 +218,20 @@ def get_sentiment_strength(confidence: float) -> str:
 
 
 PUNCT_STRIP_TABLE = str.maketrans("", "", string.punctuation)
+URL_PATTERN = re.compile(r"^https?://\S+$", re.IGNORECASE)
+IMDB_TITLE_PATTERN = re.compile(r"imdb\.com/title/(tt\d+)", re.IGNORECASE)
+
+
+def detect_url_info(text: str) -> dict[str, str] | None:
+    """Detect when a user pastes a URL (especially an IMDb title/reviews link)."""
+    stripped = text.strip()
+    if not URL_PATTERN.match(stripped):
+        return None
+    imdb_match = IMDB_TITLE_PATTERN.search(stripped)
+    return {
+        "url": stripped,
+        "imdb_id": imdb_match.group(1) if imdb_match else "",
+    }
 
 
 def analyze_tokens(review: str, vectorizer: Any) -> dict[str, Any]:
@@ -261,6 +276,18 @@ def predict_sentiment(
     neutral_margin: float = 0.10,
 ) -> dict[str, Any]:
     """Run vectorization, coverage analysis, and BiLSTM inference on a review."""
+    url_info = detect_url_info(review)
+    if url_info is not None:
+        return {
+            "label": "URL Detected",
+            "status": "url",
+            "pos_score": None,
+            "neg_score": None,
+            "confidence": None,
+            "strength": "Paste review text instead",
+            "url_info": url_info,
+        }
+
     token_info = analyze_tokens(review, vectorizer)
 
     if token_info["known_count"] == 0:
@@ -337,6 +364,39 @@ def render_token_insight(token_info: dict[str, Any]) -> None:
 def render_result_card(result: dict[str, Any], threshold: float) -> None:
     """Render a styled prediction card with probability breakdown bars."""
     status = result["status"]
+
+    if status == "url":
+        url_info = result["url_info"]
+        imdb_id = url_info["imdb_id"]
+        heading = "🔗 IMDb Link Detected" if imdb_id else "🔗 Website Link Detected"
+        detail = (
+            f"Detected IMDb title <strong>{html.escape(imdb_id)}</strong>. "
+            if imdb_id
+            else ""
+        )
+        st.markdown(
+            f"""
+            <div class="result-card result-unknown">
+                <div class="result-title">{heading}</div>
+                <p class="result-subtitle">
+                    {detail}This app analyzes <strong>review text</strong>, not webpage URLs.
+                    IMDb restricts automated scraping of review pages, so open the link below,
+                    copy a review paragraph, and paste the text here to analyze its sentiment.
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.link_button("↗️ Open Link in Browser", url_info["url"])
+        with st.expander("How to analyze a review from IMDb", expanded=True):
+            st.markdown(
+                f"""
+                1. Click **Open Link in Browser** (or visit `{url_info['url']}`).
+                2. Copy the **actual review text** written by a viewer.
+                3. Paste that review text into the box above and click **Analyze Sentiment**.
+                """
+            )
+        return
 
     if status == "unknown":
         st.markdown(
@@ -552,7 +612,7 @@ def main() -> None:
         "Enter your movie review:",
         key="review_input",
         height=160,
-        placeholder="Type or paste a movie review here (e.g., 'The cinematography was stunning and the story kept me hooked...')",
+        placeholder="Type or paste actual movie review text here — not a movie title or URL (e.g., 'The cinematography was stunning and the story kept me hooked...')",
     )
 
     word_count = len(review.split())
@@ -591,7 +651,7 @@ def main() -> None:
 
                 render_result_card(result, threshold)
 
-                if result["status"] != "unknown":
+                if result["status"] not in ("unknown", "url"):
                     snippet = (
                         cleaned_review[:90] + "..."
                         if len(cleaned_review) > 90
